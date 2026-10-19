@@ -123,3 +123,66 @@ async def test_dropped_connection_reconnects(barco) -> None:
             break
     assert dev.online
     await dev.async_close()
+
+
+async def test_power_on_waits_for_wake_to_settle(barco, wol) -> None:
+    """10/18: the woken projector came back in standby heading for ready and refused
+    the queued power-on ("busy transitioning"). It must be sent once it settles."""
+    dev = BarcoDevice("127.0.0.1", MAC, "1234")
+    await dev.check_connection()
+    await _settle()
+    await barco.sleep()
+    await _settle()
+    assert dev.sleeping
+
+    real_wake = barco.wake
+
+    async def wake_slowly(state: str = "ready", settle_after: float | None = None) -> None:
+        await real_wake("ready", settle_after=0.4)
+
+    barco.wake = wake_slowly
+    try:
+        await dev.async_turn_on()
+        for _ in range(150):
+            await asyncio.sleep(0.02)
+            if dev.is_on:
+                break
+        assert dev.is_on
+        assert barco.methods().count("system.poweron") == 1
+    finally:
+        await dev.async_close()
+
+
+async def test_busy_refusal_is_retried(barco) -> None:
+    dev = BarcoDevice("127.0.0.1", MAC, "1234")
+    await dev.check_connection()
+    await _settle()
+    barco.busy_once = True
+    try:
+        await dev.async_turn_on()
+        await _settle()
+        # Refused once; re-sent at the next state report.
+        assert not dev.is_on
+        await barco.set_props({"system.state": "ready"})
+        await _settle()
+        assert dev.is_on
+        assert barco.methods().count("system.poweron") == 2
+    finally:
+        await dev.async_close()
+
+
+async def test_power_on_while_transitioning_is_queued(barco) -> None:
+    dev = BarcoDevice("127.0.0.1", MAC, "1234")
+    await dev.check_connection()
+    await _settle()
+    await barco.set_props({"system.state": "deconditioning", "system.targetstate": "ready"})
+    await _settle()
+    try:
+        await dev.async_turn_on()
+        await _settle()
+        assert "system.poweron" not in barco.methods()
+        await barco.set_props({"system.state": "ready"})
+        await _settle()
+        assert dev.is_on and barco.methods().count("system.poweron") == 1
+    finally:
+        await dev.async_close()

@@ -163,10 +163,36 @@ async def test_go_to_ready_wakes(hass: HomeAssistant, barco, wol) -> None:
     assert wol == ["000d0a511b08"]
     for _ in range(100):
         await asyncio.sleep(0.02)
+        state = hass.states.get("sensor.balder_cs_2590392444_state")
+        if state and state.state == "ready":
+            break
+    # It woke straight into ready, so there is nothing left to send.
+    assert hass.states.get("sensor.balder_cs_2590392444_state").state == "ready"
+    assert "system.gotoready" not in barco.methods()
+
+
+async def test_go_to_ready_sent_after_wake_to_standby(hass: HomeAssistant, barco, wol) -> None:
+    """Woken into a settled standby, the projector still gets the queued go-to-ready."""
+    await _setup(hass)
+    await barco.sleep()
+    await _settle(hass)
+    real_wake = barco.wake
+
+    async def wake_to_standby(state: str = "ready", settle_after: float | None = None) -> None:
+        await real_wake("standby")
+
+    barco.wake = wake_to_standby
+    await hass.services.async_call(
+        "remote",
+        "send_command",
+        {"entity_id": "remote.balder_cs_2590392444", "command": ["system.gotoready"]},
+        blocking=True,
+    )
+    for _ in range(100):
+        await asyncio.sleep(0.02)
         if "system.gotoready" in barco.methods():
             break
     assert barco.methods().count("system.gotoready") == 1
-    assert hass.states.get("sensor.balder_cs_2590392444_state").state == "ready"
 
 
 async def test_stale_power_on_is_dropped(hass: HomeAssistant, barco) -> None:

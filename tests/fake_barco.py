@@ -52,6 +52,7 @@ class FakeBarco:
         self.port = 0
         self.split = False  # send replies in small pieces
         self.reverse = False  # reply to a batch out of order
+        self.busy_once = False  # refuse the next power-on as busy, even if settled
         self._server: asyncio.Server | None = None
         self._clients: list[tuple[asyncio.StreamWriter, set[str]]] = []
 
@@ -75,10 +76,23 @@ class FakeBarco:
         await asyncio.sleep(0.05)
         await self.stop()
 
-    async def wake(self, state: str = "ready") -> None:
-        self.props["system.state"] = state
+    async def wake(self, state: str = "ready", settle_after: float | None = None) -> None:
+        """Come back from eco. With settle_after, come back in standby heading for
+        ``state`` and get there that many seconds later (as the real one does)."""
+        if settle_after is None:
+            self.props["system.state"] = state
+            self.props["system.targetstate"] = state
+            await self.start(self.port)
+            return
+        self.props["system.state"] = "standby"
         self.props["system.targetstate"] = state
         await self.start(self.port)
+
+        async def settle() -> None:
+            await asyncio.sleep(settle_after)
+            await self.set_props({"system.state": state})
+
+        self._settler = asyncio.get_running_loop().create_task(settle())
 
     async def set_props(self, changes: dict[str, Any]) -> None:
         """Change properties and notify subscribers, all in one message."""
@@ -120,12 +134,18 @@ class FakeBarco:
                 return err("bad source"), None
             return ok(True), {params["property"]: params["value"]}
         if method == "system.poweron":
+            busy = self.props["system.state"] != self.props["system.targetstate"]
+            if busy or self.busy_once:
+                self.busy_once = False
+                return err("Ignored POWER_ON event, busy transitioning to ready"), None
             return ok(None), {
                 "system.targetstate": "on",
                 "system.state": "on",
                 "illumination.state": "On",
                 "illumination.sources.laser.status": "On",
             }
+        if method == "system.gotoready":
+            return ok(None), {"system.targetstate": "ready", "system.state": "ready"}
         if method == "system.poweroff":
             return ok(None), {
                 "system.targetstate": "ready",

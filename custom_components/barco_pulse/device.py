@@ -89,6 +89,8 @@ PERSIST_KEYS = (*IDENTITY, SOURCE_LIST)
 
 # Methods that wake an asleep projector (wake-on-LAN) and are sent once it's up.
 WAKE_METHODS = ("system.poweron", "system.gotoready")
+# The state each wake method leads to: nothing to send if the projector is already there.
+WAKE_RESULT = {"system.poweron": ("on", "conditioning"), "system.gotoready": ("ready",)}
 
 # Parameterless commands are sent with "[]" as params, which the projector
 # has always accepted from this integration.
@@ -144,9 +146,13 @@ class BarcoDevice:
         self._writer: asyncio.StreamWriter | None = None
         self._online = False
         self._authenticated = False
-        # A wake method (WAKE_METHODS) to send once a woken projector is reachable.
+        # A wake method (WAKE_METHODS) to send once the projector is reachable and
+        # settled (system.state == system.targetstate): while it is still moving,
+        # e.g. standby -> ready right after a wake, it refuses power-on with
+        # "busy transitioning". A refusal like that re-queues the method.
         self._pending: str | None = None
         self._pending_until = 0.0
+        self._pending_task: asyncio.Task | None = None
         self._callback: Callable[[dict[str, Any]], None] | None = None
         self._listener: asyncio.Task | None = None
         self._keepalive: asyncio.Task | None = None
@@ -298,13 +304,8 @@ class BarcoDevice:
             # Replies arrive through the listener.
             await self.send_request("property.get", {"property": SUBSCRIBED})
             await self.send_request("image.source.list", NO_PARAMS)
-            if self._pending is not None:
-                method, self._pending = self._pending, None
-                if time.monotonic() < self._pending_until:
-                    _LOGGER.info("%s is awake; sending %s", self.host, method)
-                    await self.send_request(method, NO_PARAMS)
-                else:
-                    _LOGGER.info("%s woke too late; not sending %s", self.host, method)
+            # A queued wake method goes out once the property.get reply shows the
+            # projector settled (see _send_pending).
         except BaseException:
             if self._online:
                 self._connection_lost(reconnect=False)
@@ -545,6 +546,8 @@ class BarcoDevice:
             if req is None:
                 return
             if "error" in msg:
+                if self._requeue(req["method"], msg["error"]):
+                    return
                 _LOGGER.warning("%s rejected %s: %s", self.host, req["method"], msg["error"])
                 return
             if req["method"] == "property.get":
@@ -574,6 +577,8 @@ class BarcoDevice:
             except Exception as err:  # noqa: BLE001 - one bad value only
                 _LOGGER.warning("Bad value %s=%r from %s: %s", name, value, self.host, err)
         self._notify()
+        if self._pending is not None:
+            self._send_pending()
 
     def _apply(self, name: str, value: Any) -> None:
         if name == HDMI_SIGNAL:
@@ -610,18 +615,68 @@ class BarcoDevice:
         self._reconnector = None
         self._start_reconnect()
 
+    def _settled(self) -> bool:
+        """Whether the projector has finished moving between states."""
+        state = self._data.get(SYSTEM_STATE)
+        target = self._data.get(SYSTEM_TARGETSTATE)
+        return state is not None and state == target and state not in SLEEP_STATES
+
+    def _send_pending(self) -> None:
+        """Send the queued wake method if the projector is up and settled."""
+        method = self._pending
+        if method is None or not self._is_connected():
+            return
+        if time.monotonic() >= self._pending_until:
+            self._pending = None
+            _LOGGER.info("%s did not settle in time; not sending %s", self.host, method)
+            return
+        if not self._settled():
+            return
+        self._pending = None
+        if self._data.get(SYSTEM_STATE) in WAKE_RESULT[method]:
+            _LOGGER.debug("%s is already %s; not sending %s", self.host,
+                          self._data.get(SYSTEM_STATE), method)
+            return
+        _LOGGER.info("%s is %s; sending %s", self.host, self._data.get(SYSTEM_STATE), method)
+        self._pending_task = asyncio.create_task(self._send_quietly(method))
+
+    async def _send_quietly(self, method: str) -> None:
+        try:
+            await self.send_request(method, NO_PARAMS)
+        except BarcoConnectionError as err:
+            _LOGGER.warning("Could not send %s to %s: %s", method, self.host, err)
+
+    def _requeue(self, method: str, error: Any) -> bool:
+        """Queue a wake method again if the projector refused it only for being busy."""
+        message = str(error.get("message", "") if isinstance(error, dict) else error)
+        if (
+            method not in WAKE_METHODS
+            or "busy" not in message.lower()
+            or time.monotonic() >= self._pending_until
+        ):
+            return False
+        # Not re-sent at once: it goes out at the next state report (a property.changed,
+        # or the 30 s poll) that finds the projector settled.
+        _LOGGER.info("%s is busy (%s); sending %s once it settles", self.host, message, method)
+        self._pending = method
+        return True
+
     async def _wake_command(self, method: str) -> None:
         """Send a wake method, waking the projector first if it's asleep or unreachable.
 
         The packet goes out straight away (harmless if the projector is merely
-        disconnected); the method is sent once it accepts a connection, if that
-        happens within BARCO_PENDING_TTL.
+        disconnected). The method is sent once the projector is connected and
+        settled, if that happens within BARCO_PENDING_TTL.
         """
-        if self._online:
-            await self.send_request(method, NO_PARAMS)
-            return
         self._pending = method
         self._pending_until = time.monotonic() + const.BARCO_PENDING_TTL
+        if self._online:
+            if self._settled() and self._data.get(SYSTEM_STATE) not in WAKE_RESULT[method]:
+                self._pending = None
+                await self.send_request(method, NO_PARAMS)
+            else:
+                self._send_pending()
+            return
         await self._wake()
 
     async def async_turn_on(self) -> None:
