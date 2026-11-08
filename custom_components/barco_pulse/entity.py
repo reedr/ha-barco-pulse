@@ -37,24 +37,27 @@ class BarcoEntity(CoordinatorEntity[BarcoCoordinator]):
         self._attr_unique_id = f"{device.mac}_{description.key}"
         # Only what's known: DeviceInfo overwrites the registry, and while the
         # projector is asleep its identity hasn't been read yet.
-        info = DeviceInfo(
+        # Build the fields first: HA 2026.11's DeviceInfo no longer supports deleting keys,
+        # so default_name is only added when the projector hasn't reported its own name.
+        extra = {
+            field: data[key]
+            for field, key in (
+                ("model", SYSTEM_MODEL),
+                ("serial_number", SYSTEM_SERIAL),
+                ("sw_version", SYSTEM_FIRMWARE),
+                ("name", SYSTEM_NAME),
+            )
+            if data.get(key)
+        }
+        if "name" not in extra:
+            extra["default_name"] = "Barco projector"
+        self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, device.mac)},
             connections={(CONNECTION_NETWORK_MAC, format_mac(device.mac))},
             manufacturer=MANUFACTURER,
-            default_name="Barco projector",
             configuration_url=f"http://{device.host}",
+            **extra,
         )
-        for field, key in (
-            ("model", SYSTEM_MODEL),
-            ("serial_number", SYSTEM_SERIAL),
-            ("sw_version", SYSTEM_FIRMWARE),
-            ("name", SYSTEM_NAME),
-        ):
-            if data.get(key):
-                info[field] = data[key]
-        if "name" in info:
-            del info["default_name"]
-        self._attr_device_info = info
 
     async def _async_run(self, command: Awaitable[None]) -> None:
         """Run a command, reporting failures to the caller."""
