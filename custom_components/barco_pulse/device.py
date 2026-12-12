@@ -46,6 +46,7 @@ LASER_ON = "laser"
 ILLUM_ON = "illumination"
 INPUT_ACTIVE = "input_active"
 INPUT_SIGNAL = "input_signal"
+INPUT_SIGNAL_INFO = "input_signal_info"
 OUTPUT_HRES = "output_hres"
 OUTPUT_VRES = "output_vres"
 OUTPUT_RES = "output_res"
@@ -128,6 +129,32 @@ def normalize_mac(mac: str) -> str:
     if not _MAC_RE.fullmatch(flat):
         raise ValueError(f"Not a MAC address: {mac!r}")
     return flat
+
+
+SIGNAL_INFO_FIELDS = (
+    "horizontal_resolution",
+    "vertical_resolution",
+    "scan",
+    "bits_per_component",
+    "color_space",
+    "chroma_sampling",
+    "signal_range",
+    "gamma_type",
+    "color_primaries",
+    "content_aspect_ratio",
+    "content_type",
+)
+
+
+def _signal_info(value: dict[str, Any]) -> dict[str, Any]:
+    """Format details of the detected HDMI signal (empty when there is none)."""
+    if not value.get("active"):
+        return {}
+    info = {k: value[k] for k in SIGNAL_INFO_FIELDS if value.get(k) not in (None, "")}
+    rate = value.get("vertical_frequency")
+    if isinstance(rate, (int, float)) and rate > 0:
+        info["frame_rate"] = round(rate, 3)
+    return info
 
 
 def _c(value: Any) -> float | None:
@@ -584,6 +611,7 @@ class BarcoDevice:
         if name == HDMI_SIGNAL:
             self._data[INPUT_ACTIVE] = bool(value.get("active"))
             self._data[INPUT_SIGNAL] = value.get("name") or None
+            self._data[INPUT_SIGNAL_INFO] = _signal_info(value)
         elif name == OUTPUT_SIZE:
             self._data[OUTPUT_HRES] = value["pixels"]
             self._data[OUTPUT_VRES] = value["lines"]

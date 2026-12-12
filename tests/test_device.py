@@ -51,6 +51,13 @@ async def test_session(barco, split: bool, reverse: bool) -> None:
         assert data[d.INLET_T] == 22.6
         assert data[d.OUTPUT_RES] == "5120x2160"
         assert data[d.INPUT_SIGNAL] == "5120x2160@60 Hz"
+        assert data[d.INPUT_SIGNAL_INFO] == {
+            "bits_per_component": 10,
+            "color_space": "REC2020",
+            "chroma_sampling": "4:2:2",
+            "gamma_type": "SMPTE_ST2084",
+            "frame_rate": 59.941,
+        }
         assert data[d.SOURCE_LIST][0] == "HDMI"
         assert not dev.is_on
 

@@ -57,6 +57,10 @@ async def test_entities(hass: HomeAssistant, barco) -> None:
     assert hass.states.get("sensor.balder_cs_2590392444_health").state == "normal"
     assert hass.states.get("sensor.balder_cs_2590392444_output_resolution").state == "5120x2160"
     assert hass.states.get("binary_sensor.balder_cs_2590392444_hdmi_signal").state == "on"
+    signal = hass.states.get("sensor.balder_cs_2590392444_input_signal")
+    assert signal.state == "5120x2160@60 Hz"
+    assert signal.attributes["bits_per_component"] == 10
+    assert signal.attributes["chroma_sampling"] == "4:2:2"
     assert hass.states.get("binary_sensor.balder_cs_2590392444_laser").state == "off"
     assert hass.states.get("binary_sensor.balder_cs_2590392444_health_problem").state == "off"
 

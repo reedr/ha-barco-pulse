@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Any
 
 from homeassistant.components.sensor import (
     SensorDeviceClass,
@@ -25,6 +27,8 @@ PARALLEL_UPDATES = 0
 class BarcoSensorDescription(BarcoValueMixin, SensorEntityDescription):
     """A projector reading."""
 
+    attrs_fn: Callable[[dict[str, Any]], dict[str, Any] | None] | None = None
+
 
 def _temperature(key: str, data_key: str) -> BarcoSensorDescription:
     return BarcoSensorDescription(
@@ -46,6 +50,7 @@ SENSORS = (
         key="input_signal",
         translation_key="input_signal",
         value_fn=lambda data: data.get(d.INPUT_SIGNAL),
+        attrs_fn=lambda data: data.get(d.INPUT_SIGNAL_INFO) or None,
     ),
     BarcoSensorDescription(
         key="output_res",
@@ -120,3 +125,9 @@ class BarcoSensor(BarcoValueEntity, SensorEntity):
         if options is not None and value not in options:
             return None
         return value
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        """Signal details for the input signal sensor."""
+        fn = self.entity_description.attrs_fn
+        return fn(self.coordinator.data or {}) if fn else None
