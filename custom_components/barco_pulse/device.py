@@ -34,6 +34,7 @@ SYSTEM_FIRMWARE = "system.firmwareversion"
 INLET_T = "environment.temperature.inlet.value"
 OUTLET_T = "environment.temperature.outlet.value"
 MAINBOARD_T = "environment.temperature.mainboard.value"
+DMD_T = "environment.dmd.dlpinternaltemperature.value"
 LASER_STATUS = "illumination.sources.laser.status"
 ILLUM_STATE = "illumination.state"
 HDMI_SIGNAL = "image.connector.hdmi.detectedsignal"
@@ -53,6 +54,12 @@ OUTPUT_RES = "output_res"
 
 IDENTITY = [SYSTEM_MODEL, SYSTEM_SERIAL, SYSTEM_NAME, SYSTEM_FIRMWARE]
 
+# Other names for a reading, on models without the usual one (Heimdall+).
+ALIASES = {
+    "environment.fanmotorcontrolboard.inlettemperature.value": INLET_T,
+    "environment.controlandcommunication.cputemperature.value": MAINBOARD_T,
+}
+
 SUBSCRIBED = [
     SYSTEM_TARGETSTATE,
     SYSTEM_STATE,
@@ -60,6 +67,8 @@ SUBSCRIBED = [
     INLET_T,
     OUTLET_T,
     MAINBOARD_T,
+    DMD_T,
+    *ALIASES,
     LASER_STATUS,
     HDMI_SIGNAL,
     OUTPUT_SIZE,
@@ -230,6 +239,7 @@ class BarcoDevice:
         self._write_lock = asyncio.Lock()
         self._request_id = 1
         self._requests: dict[int, dict] = {}
+        self._source: dict[str, str] = {}  # which property each aliased reading came from
         self._missing: set[str] = set()  # optional properties the projector doesn't offer now
         self._rechecks = 0  # polls left that look for the missing properties again
         self._recheck_task: asyncio.Task | None = None
@@ -422,7 +432,11 @@ class BarcoDevice:
         if prop not in self._missing:
             _LOGGER.debug("%s does not offer %s: %s", self.host, prop, error)
             self._missing.add(prop)
-        cleared = [self._data.pop(key, None) for key in DERIVED.get(prop, (prop,))]
+        key = ALIASES.get(prop, prop)
+        if self._source.get(key, prop) != prop:
+            return True  # the reading comes from its other name
+        self._source.pop(key, None)
+        cleared = [self._data.pop(k, None) for k in DERIVED.get(key, (key,))]
         if any(value is not None for value in cleared):
             self._notify()
         return True
@@ -468,6 +482,7 @@ class BarcoDevice:
         writer, self._writer, self._reader = self._writer, None, None
         self._requests.clear()
         self._missing.clear()
+        self._source.clear()
         self._buffer = ""
         if writer is not None:
             writer.close()
@@ -714,8 +729,10 @@ class BarcoDevice:
             self._data[OUTPUT_HRES] = value["pixels"]
             self._data[OUTPUT_VRES] = value["lines"]
             self._data[OUTPUT_RES] = f"{value['pixels']}x{value['lines']}"
-        elif name in (INLET_T, OUTLET_T, MAINBOARD_T):
-            self._data[name] = _c(value)
+        elif name in ALIASES or name in (INLET_T, OUTLET_T, MAINBOARD_T, DMD_T):
+            key = ALIASES.get(name, name)
+            self._source[key] = name
+            self._data[key] = _c(value)
         elif name == ILLUM_STATE:
             self._data[ILLUM_STATE] = value
             self._data[ILLUM_ON] = value == "On"

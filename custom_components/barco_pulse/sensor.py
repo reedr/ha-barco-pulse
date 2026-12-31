@@ -13,10 +13,12 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.const import EntityCategory, UnitOfTemperature
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from . import device as d
+from .const import DOMAIN
 from .coordinator import BarcoConfigEntry
 from .entity import BarcoValueEntity, BarcoValueMixin
 
@@ -102,6 +104,9 @@ SENSORS = (
     ),
 )
 
+# Only on some models: added once the projector reports them.
+MODEL_SENSORS = (_temperature("dmd_temp", d.DMD_T),)
+
 
 async def async_setup_entry(
     hass: HomeAssistant,
@@ -109,7 +114,31 @@ async def async_setup_entry(
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     """Add the sensors."""
-    async_add_entities(BarcoSensor(entry.runtime_data, desc) for desc in SENSORS)
+    coord = entry.runtime_data
+    ent_reg = er.async_get(hass)
+    known = {
+        desc.key
+        for desc in MODEL_SENSORS
+        if ent_reg.async_get_entity_id("sensor", DOMAIN, f"{coord.device.mac}_{desc.key}")
+    }
+    async_add_entities(
+        BarcoSensor(coord, desc) for desc in (*SENSORS, *MODEL_SENSORS)
+        if desc in SENSORS or desc.key in known
+    )
+
+    @callback
+    def add_reported() -> None:
+        new = [
+            desc
+            for desc in MODEL_SENSORS
+            if desc.key not in known and desc.value_fn(coord.data or {}) is not None
+        ]
+        known.update(desc.key for desc in new)
+        if new:
+            async_add_entities(BarcoSensor(coord, desc) for desc in new)
+
+    entry.async_on_unload(coord.async_add_listener(add_reported))
+    add_reported()
 
 
 class BarcoSensor(BarcoValueEntity, SensorEntity):

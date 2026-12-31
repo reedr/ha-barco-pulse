@@ -227,7 +227,7 @@ async def test_missing_properties(barco) -> None:
         barco.gone = set(NEVER)
         await dev.async_poll()
         await _settle()
-        assert dev.missing == sorted(NEVER)
+        assert set(dev.missing) == NEVER | {d.DMD_T, *d.ALIASES}
         assert dev.data[d.OUTLET_T] == 28.1 and dev.data[d.SOURCE_LIST][0] == "HDMI"
         # And they are subscribed to, not just read.
         await barco.set_props({"environment.temperature.outlet.value": 31.0})
@@ -244,6 +244,29 @@ async def test_missing_properties(barco) -> None:
         await _settle()
         assert d.OUTLET_T not in dev.data and d.INPUT_SIGNAL not in dev.data
         assert dev.online
+    finally:
+        await dev.async_close()
+
+
+async def test_aliased_temperatures(barco) -> None:
+    """A Heimdall+ has the inlet temperature under another name."""
+    barco.gone = {d.INLET_T, d.MAINBOARD_T, d.OUTLET_T}
+    alias = "environment.fanmotorcontrolboard.inlettemperature.value"
+    barco.props |= {alias: 21.4, d.DMD_T: 50.8125}
+    dev = BarcoDevice("127.0.0.1", MAC, "1234")
+    try:
+        await dev.check_connection()
+        await _settle()
+        assert (dev.data[d.INLET_T], dev.data[d.DMD_T]) == (21.4, 50.8)
+        assert d.OUTLET_T not in dev.data
+        # Rechecking the usual name doesn't clear it; losing the alias does.
+        await dev.async_poll()
+        await _settle()
+        assert dev.data[d.INLET_T] == 21.4
+        barco.gone.add(alias)
+        await barco.set_props({"system.state": "standby"})
+        await _settle()
+        assert d.INLET_T not in dev.data
     finally:
         await dev.async_close()
 

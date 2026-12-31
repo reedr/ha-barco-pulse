@@ -24,7 +24,8 @@ The projector must be awake (not in eco mode) to be added.
 |---|---|
 | `media_player` | Power and input. On while the laser is on or warming up. Stays available while the projector is asleep, so turning it on can wake it. The attributes `system_state` and `target_state` carry the projector's own state names. |
 | `remote` | Power, and `remote.send_command` with any parameterless JSON-RPC method (e.g. `system.gotoready`, `system.gotoeco`). |
-| `sensor` Inlet / Outlet / Mainboard temperature | °C, shown in your unit system. |
+| `sensor` Inlet / Outlet / Mainboard temperature | °C, shown in your unit system. A Heimdall+ has no outlet sensor; its mainboard reading is the control board's CPU. |
+| `sensor` DMD temperature | The imaging chip, on models that report it (Heimdall+). |
 | `sensor` Input signal, Output resolution, Output width / height, Laser state | Signal and processing details. |
 | `sensor` State, Target state | `boot`, `eco`, `standby`, `ready`, `conditioning` (warming up), `on`, `service`, `deconditioning` (cooling down), `error`. |
 | `sensor` Health | `normal`, `warning` or `error`, as the projector reports it. |

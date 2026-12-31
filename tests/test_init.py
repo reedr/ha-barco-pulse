@@ -242,3 +242,13 @@ async def test_restart_while_asleep_keeps_identity(hass: HomeAssistant, barco) -
         "2.5.2",
     )
     assert hass.states.get(PLAYER).attributes["friendly_name"] == "Balder CS-2590392444"
+
+
+async def test_model_sensor_added_when_reported(hass: HomeAssistant, barco) -> None:
+    await _setup(hass)
+    dmd = "sensor.balder_cs_2590392444_dmd_temperature"
+    assert hass.states.get(dmd) is None
+    barco.props["environment.dmd.dlpinternaltemperature.value"] = 50.8125
+    await barco.set_props({"system.state": "on", "system.targetstate": "on"})
+    await _settle(hass)
+    assert float(hass.states.get(dmd).state) == pytest.approx(50.8)

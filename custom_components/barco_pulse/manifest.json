@@ -9,5 +9,5 @@
   "issue_tracker": "https://github.com/reedr/ha-barco-pulse/issues",
   "loggers": ["custom_components.barco_pulse"],
   "requirements": ["wakeonlan==3.3.0"],
-  "version": "1.1.0"
+  "version": "1.1.1"
 }

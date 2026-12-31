@@ -63,6 +63,7 @@
       "inlet_temp": { "name": "Inlet temperature" },
       "outlet_temp": { "name": "Outlet temperature" },
       "mainboard_temp": { "name": "Mainboard temperature" },
+      "dmd_temp": { "name": "DMD temperature" },
       "input_signal": { "name": "Input signal" },
       "output_res": { "name": "Output resolution" },
       "output_hres": { "name": "Output width" },
