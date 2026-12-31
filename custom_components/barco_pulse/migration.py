@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 
 from homeassistant.config_entries import ConfigEntryState
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 
@@ -95,6 +95,32 @@ async def async_migrate_legacy_entry(hass: HomeAssistant, entry: BarcoConfigEntr
     _remove_empty_duplicates(hass, entry)
     data = {k: v for k, v in entry.data.items() if k != CONF_LEGACY_ENTRY}
     hass.config_entries.async_update_entry(entry, data=data)
+
+
+async def async_replace_mac(
+    hass: HomeAssistant, entry: BarcoConfigEntry, old_mac: str, new_mac: str
+) -> None:
+    """Hand the entry's device and entities to a replacement projector.
+
+    Entity IDs, history, names, areas and labels carry over; only the MAC in the
+    unique IDs and the device's identifiers changes.
+    """
+
+    @callback
+    def new_unique_id(entity: er.RegistryEntry) -> dict[str, str] | None:
+        if not entity.unique_id.startswith(f"{old_mac}_"):
+            return None
+        return {"new_unique_id": f"{new_mac}_{entity.unique_id.removeprefix(f'{old_mac}_')}"}
+
+    await er.async_migrate_entries(hass, entry.entry_id, new_unique_id)
+    dev_reg = dr.async_get(hass)
+    device = dev_reg.async_get_device_by_identifier((DOMAIN, old_mac), entry.entry_id)
+    if device is not None:
+        dev_reg.async_update_device(
+            device.id,
+            new_identifiers={(DOMAIN, new_mac)},
+            new_connections={(dr.CONNECTION_NETWORK_MAC, dr.format_mac(new_mac))},
+        )
 
 
 def _has_entities(hass: HomeAssistant, device_id: str) -> bool:

@@ -24,5 +24,7 @@ async def async_get_config_entry_diagnostics(
         "online": device.online,
         "sleeping": device.sleeping,
         "authenticated": device.authenticated,
+        "missing_properties": device.missing,
         "data": device.data,
+        "projector": await device.async_describe() if device.online else None,
     }

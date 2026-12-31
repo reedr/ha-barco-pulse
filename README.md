@@ -31,7 +31,14 @@ The projector must be awake (not in eco mode) to be added.
 | `binary_sensor` Laser, Illumination, HDMI signal | On/off. |
 | `binary_sensor` Health problem | On when the projector's health isn't Normal. |
 
-Readings go unavailable while the projector is asleep or unreachable.
+Readings go unavailable while the projector is asleep or unreachable, and while it doesn't offer them: which ones it
+has depends on the model and on its state (a Heimdall+ in standby reports little more than its state). The diagnostics
+download lists what the projector offers.
+
+## Replacing the projector
+
+Choose **Reconfigure** on the entry and enter the new projector's MAC address (and address and PIN, if they changed).
+After you confirm, it takes over the device and entities, with their IDs, names and history.
 
 ## Upgrading from barco_pulse (domain `Barco`)
 

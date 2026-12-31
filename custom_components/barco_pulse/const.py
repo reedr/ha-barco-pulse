@@ -24,5 +24,7 @@ BARCO_PENDING_TTL = 300  # a power-on/go-to-ready queued by a wake expires after
 BARCO_KEEPALIVE_INTERVAL = 60  # probe an idle link this often (s)
 BARCO_KEEPALIVE_TIMEOUT = 10  # a probe must be answered within this (s)
 BARCO_WRITE_TIMEOUT = 10  # drain() must complete within this (s)
+BARCO_RECHECKS = 4  # polls that look again for missing properties after a state change
+BARCO_DESCRIBE_TIMEOUT = 45  # listing the properties for the diagnostics may take this (s)
 BARCO_MAX_PENDING = 64  # unanswered requests kept before dropping the oldest
 BARCO_MAX_BUFFER = 1048576  # undecodable input tolerated before resyncing (bytes)

@@ -6,8 +6,15 @@ import logging
 from typing import Any
 
 import voluptuous as vol
-from homeassistant.config_entries import SOURCE_IMPORT, ConfigEntry, ConfigFlow, ConfigFlowResult
+from homeassistant.config_entries import (
+    SOURCE_IMPORT,
+    ConfigEntry,
+    ConfigEntryState,
+    ConfigFlow,
+    ConfigFlowResult,
+)
 from homeassistant.const import CONF_HOST, CONF_MAC
+from homeassistant.helpers.device_registry import format_mac
 
 from .const import CONF_LEGACY_ENTRY, CONF_PIN_CODE, DOMAIN, LEGACY_DOMAIN
 from .device import (
@@ -19,6 +26,7 @@ from .device import (
     BarcoError,
     normalize_mac,
 )
+from .migration import async_replace_mac
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -71,6 +79,8 @@ class BarcoConfigFlow(ConfigFlow, domain=DOMAIN):
     def __init__(self) -> None:
         """Initialize the flow."""
         self._skip_legacy = False
+        self._replacement: dict[str, Any] = {}
+        self._replacement_name = ""
 
     def _legacy_entries(self) -> list[ConfigEntry]:
         """Entries of the original "Barco" package not yet imported."""
@@ -164,18 +174,46 @@ class BarcoConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_reconfigure(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Change the address or PIN."""
+        """Change the address, MAC or PIN; a new MAC means a replacement projector."""
         entry = self._get_reconfigure_entry()
         errors: dict[str, str] = {}
         if user_input is not None:
             data = clean(user_input)
             info, errors = await validate(data)
             if info is not None:
+                if data[CONF_MAC] == entry.unique_id:
+                    return self.async_update_reload_and_abort(entry, data=data)
                 await self.async_set_unique_id(data[CONF_MAC])
-                self._abort_if_unique_id_mismatch(reason="wrong_device")
-                return self.async_update_reload_and_abort(entry, data=data)
+                self._abort_if_unique_id_configured()
+                self._replacement = data
+                self._replacement_name = info.get(SYSTEM_NAME) or info.get(SYSTEM_MODEL) or ""
+                return await self.async_step_replace()
         return self.async_show_form(
             step_id="reconfigure",
             data_schema=self.add_suggested_values_to_schema(SCHEMA, user_input or entry.data),
             errors=errors,
+        )
+
+    async def async_step_replace(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Confirm a replacement projector: it takes over the device and entities."""
+        entry = self._get_reconfigure_entry()
+        if user_input is None:
+            return self.async_show_form(
+                step_id="replace",
+                description_placeholders={
+                    "name": self._replacement_name,
+                    "old_mac": format_mac(entry.data[CONF_MAC]),
+                    "new_mac": format_mac(self._replacement[CONF_MAC]),
+                },
+            )
+        # Unloaded first, so nothing re-registers under the old MAC meanwhile.
+        if entry.state is ConfigEntryState.LOADED:
+            await self.hass.config_entries.async_unload(entry.entry_id)
+        await async_replace_mac(
+            self.hass, entry, entry.data[CONF_MAC], self._replacement[CONF_MAC]
+        )
+        return self.async_update_reload_and_abort(
+            entry, unique_id=self._replacement[CONF_MAC], data=self._replacement
         )

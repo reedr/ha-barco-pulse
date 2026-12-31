@@ -60,6 +60,7 @@ class FakeBarco:
         self.port = 0
         self.split = False  # send replies in small pieces
         self.reverse = False  # reply to a batch out of order
+        self.gone: set[str] = set()  # properties (or image.source.list) not offered
         self.busy_once = False  # refuse the next power-on as busy, even if settled
         self._server: asyncio.Server | None = None
         self._clients: list[tuple[asyncio.StreamWriter, set[str]]] = []
@@ -128,11 +129,33 @@ class FakeBarco:
         method, params, rid = req.get("method"), req.get("params"), req.get("id")
         ok = lambda result: {"jsonrpc": "2.0", "id": rid, "result": result}
         err = lambda msg: {"jsonrpc": "2.0", "id": rid, "error": {"code": -32000, "message": msg}}
+        missing = lambda name: {
+            "jsonrpc": "2.0",
+            "id": rid,
+            "error": {"code": -32601, "message": f"Property not found: {name}"},
+        }
+        if method in ("property.get", "property.subscribe"):
+            # As the real one: a single unknown name fails the whole request.
+            asked = params["property"]
+            for name in [asked] if isinstance(asked, str) else asked:
+                if name in self.gone or name not in self.props:
+                    return missing(name), None
+        if method == "introspect":
+            objects = {}
+            for name in self.props:
+                if name not in self.gone:
+                    parent, _, leaf = name.rpartition(".")
+                    objects.setdefault(parent, []).append({"name": leaf, "access": "READ_ONLY"})
+            return ok({"objects": [{"name": k, "properties": v} for k, v in objects.items()]}), None
         if method == "property.get":
-            return ok({p: self.props[p] for p in params["property"] if p in self.props}), None
+            if isinstance(params["property"], str):
+                return ok(self.props[params["property"]]), None
+            return ok({p: self.props[p] for p in params["property"]}), None
         if method == "property.subscribe":
             subs.update(params["property"])
             return ok(True), None
+        if method in self.gone:
+            return missing(method), None
         if method == "image.source.list":
             return ok(SOURCES), None
         if method == "authenticate":

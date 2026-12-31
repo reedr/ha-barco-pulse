@@ -67,6 +67,24 @@ SUBSCRIBED = [
     INPUT_SOURCE,
 ]
 
+# The only properties every model has in every state. The rest depend on the model,
+# its firmware and its state (a Heimdall+ in standby has almost none of them), and
+# one unknown name makes the projector refuse a whole property.get/subscribe.
+CORE = [SYSTEM_TARGETSTATE, SYSTEM_STATE]
+OPTIONAL = [prop for prop in SUBSCRIBED if prop not in CORE]
+
+# The data each property feeds, cleared when the projector stops offering it.
+DERIVED = {
+    HDMI_SIGNAL: (INPUT_ACTIVE, INPUT_SIGNAL, INPUT_SIGNAL_INFO),
+    OUTPUT_SIZE: (OUTPUT_HRES, OUTPUT_VRES, OUTPUT_RES),
+    ILLUM_STATE: (ILLUM_STATE, ILLUM_ON),
+    LASER_STATUS: (LASER_STATUS, LASER_ON),
+}
+
+# Object trees described in the diagnostics.
+DESCRIBED = ("environment.", "illumination.", "image.connector.", "image.resolution.",
+             "image.source.", "image.window.", "system.")
+
 # system.state values (from the projector's introspection).
 STATES = [
     "boot",
@@ -157,6 +175,29 @@ def _signal_info(value: dict[str, Any]) -> dict[str, Any]:
     return info
 
 
+def _property_names(tree: Any) -> tuple[list[str], list[str]]:
+    """The described properties and methods in an introspect reply."""
+    names: list[str] = []
+    methods: list[str] = []
+
+    def walk(node: dict[str, Any], prefix: str) -> None:
+        for prop in node.get("properties") or []:
+            name = prefix + prop["name"]
+            if name.startswith(DESCRIBED) and prop.get("access") != "WRITE_ONLY":
+                names.append(name)
+        for method in node.get("methods") or []:
+            if (prefix + method["name"]).startswith(DESCRIBED):
+                methods.append(prefix + method["name"])
+        for child in node.get("objects") or []:
+            # Child names are given in full by some firmware, relative by others.
+            name = child["name"]
+            walk(child, f"{name}." if prefix and name.startswith(prefix) else f"{prefix}{name}.")
+
+    if isinstance(tree, dict):
+        walk(tree, "")
+    return names, methods
+
+
 def _c(value: Any) -> float | None:
     return round(float(value), 1) if isinstance(value, (int, float)) else None
 
@@ -189,6 +230,9 @@ class BarcoDevice:
         self._write_lock = asyncio.Lock()
         self._request_id = 1
         self._requests: dict[int, dict] = {}
+        self._missing: set[str] = set()  # optional properties the projector doesn't offer now
+        self._rechecks = 0  # polls left that look for the missing properties again
+        self._recheck_task: asyncio.Task | None = None
         self._data: dict[str, Any] = {}
         self._sleeping = False
         self._wake_until = 0.0
@@ -213,6 +257,11 @@ class BarcoDevice:
     def authenticated(self) -> bool:
         """Whether the PIN was accepted on this session."""
         return self._authenticated
+
+    @property
+    def missing(self) -> list[str]:
+        """Properties the projector doesn't offer in its current state."""
+        return sorted(self._missing)
 
     @property
     def data(self) -> dict[str, Any]:
@@ -324,13 +373,14 @@ class BarcoDevice:
                     self.host,
                     err,
                 )
-            await self._request("property.subscribe", {"property": SUBSCRIBED})
+            await self._request("property.subscribe", {"property": CORE})
             self._online = True
             self._listener = asyncio.create_task(self._listen())
             self._keepalive = asyncio.create_task(self._keepalive_loop())
             # Replies arrive through the listener.
-            await self.send_request("property.get", {"property": SUBSCRIBED})
-            await self.send_request("image.source.list", NO_PARAMS)
+            await self._request_optional()
+            await self.send_request("property.get", {"property": CORE})
+            self._rechecks = const.BARCO_RECHECKS
             # A queued wake method goes out once the property.get reply shows the
             # projector settled (see _send_pending).
         except BaseException:
@@ -339,6 +389,43 @@ class BarcoDevice:
             else:
                 await self._disconnect()
             raise
+
+    async def _request_optional(self) -> None:
+        """Subscribe to and read the optional properties, one by one.
+
+        Each is asked for separately, so one the projector doesn't have costs
+        nothing else. Subscribing again is harmless.
+        """
+        for prop in OPTIONAL:
+            await self.send_request("property.subscribe", {"property": [prop]})
+            await self.send_request("property.get", {"property": [prop]})
+        await self.send_request("image.source.list", NO_PARAMS)
+
+    async def _recheck_quietly(self) -> None:
+        try:
+            await self._request_optional()
+        except BarcoConnectionError as err:
+            _LOGGER.debug("Could not re-read %s: %s", self.host, err)
+
+    def _optional_error(self, req: dict, error: Any) -> bool:
+        """Note an optional property the projector doesn't offer; False if it isn't one."""
+        params = req["params"]
+        if req["method"] == "image.source.list":
+            _LOGGER.debug("%s has no source list: %s", self.host, error)
+            return True
+        if req["method"] not in ("property.get", "property.subscribe"):
+            return False
+        props = params["property"]
+        if len(props) != 1 or props[0] not in OPTIONAL:
+            return False
+        prop = props[0]
+        if prop not in self._missing:
+            _LOGGER.debug("%s does not offer %s: %s", self.host, prop, error)
+            self._missing.add(prop)
+        cleared = [self._data.pop(key, None) for key in DERIVED.get(prop, (prop,))]
+        if any(value is not None for value in cleared):
+            self._notify()
+        return True
 
     @staticmethod
     def _set_socket_options(writer: asyncio.StreamWriter) -> None:
@@ -380,6 +467,7 @@ class BarcoDevice:
         self._authenticated = False
         writer, self._writer, self._reader = self._writer, None, None
         self._requests.clear()
+        self._missing.clear()
         self._buffer = ""
         if writer is not None:
             writer.close()
@@ -456,7 +544,7 @@ class BarcoDevice:
     async def async_close(self) -> None:
         """Shut down for good (entry unload)."""
         self._closing = True
-        for task in (self._reconnector, self._keepalive, self._listener):
+        for task in (self._reconnector, self._keepalive, self._listener, self._recheck_task):
             if task is not None:
                 task.cancel()
         self._reconnector = self._keepalive = self._listener = None
@@ -477,7 +565,8 @@ class BarcoDevice:
             raise BarcoConnectionError("Not connected")
         text = json.dumps(req)
         async with self._write_lock:
-            _LOGGER.debug("%s -> %s", self.host, text)
+            # Never log the PIN.
+            _LOGGER.debug("%s -> %s", self.host, method if method == "authenticate" else text)
             try:
                 writer.write(text.encode())
                 await asyncio.wait_for(writer.drain(), timeout=const.BARCO_WRITE_TIMEOUT)
@@ -575,9 +664,12 @@ class BarcoDevice:
             if "error" in msg:
                 if self._requeue(req["method"], msg["error"]):
                     return
+                if self._optional_error(req, msg["error"]):
+                    return
                 _LOGGER.warning("%s rejected %s: %s", self.host, req["method"], msg["error"])
                 return
             if req["method"] == "property.get":
+                self._missing.difference_update(req["params"]["property"])
                 self._update(msg.get("result"))
             elif req["method"] == "image.source.list":
                 result = msg.get("result")
@@ -598,12 +690,18 @@ class BarcoDevice:
         """Apply property values; one malformed value doesn't cost the rest."""
         if not isinstance(values, dict):
             return
+        state = self._data.get(SYSTEM_STATE)
         for name, value in values.items():
             try:
                 self._apply(name, value)
             except Exception as err:  # noqa: BLE001 - one bad value only
                 _LOGGER.warning("Bad value %s=%r from %s: %s", name, value, self.host, err)
         self._notify()
+        if self._online and state is not None and self._data.get(SYSTEM_STATE) != state:
+            # What the projector offers changes with its state.
+            self._rechecks = const.BARCO_RECHECKS
+            if self._recheck_task is None or self._recheck_task.done():
+                self._recheck_task = asyncio.create_task(self._recheck_quietly())
         if self._pending is not None:
             self._send_pending()
 
@@ -750,4 +848,39 @@ class BarcoDevice:
     async def async_poll(self) -> None:
         """Periodic check: reconnect if needed (also how a wake-up is noticed)."""
         await self.check_connection()
-        await self.send_request("property.get", {"property": [SYSTEM_TARGETSTATE, SYSTEM_STATE]})
+        await self.send_request("property.get", {"property": CORE})
+        # Properties can turn up a little after the state change that brings them.
+        if self._rechecks > 0:
+            self._rechecks -= 1
+            if self._missing:
+                await self._request_optional()
+
+    async def async_describe(self) -> dict[str, Any]:
+        """List the projector's properties, with values, over a session of its own.
+
+        For the diagnostics: shows what a model calls the readings it has.
+        """
+        probe = BarcoDevice(self.host, self.mac, self._pin_code)
+        found: dict[str, Any] = {}
+        try:
+            async with asyncio.timeout(const.BARCO_DESCRIBE_TIMEOUT):
+                await probe._open()
+                try:
+                    await probe._handshake()
+                except BarcoAuthError as err:
+                    found["auth_error"] = str(err)
+                tree = await probe._request("introspect", {"object": "", "recursive": True})
+                names, methods = _property_names(tree)
+                found["methods"] = methods
+                found["properties"] = {}
+                for name in names:
+                    try:
+                        reply = await probe._request("property.get", {"property": name})
+                    except BarcoRpcError as err:
+                        reply = f"error: {err}"
+                    found["properties"][name] = reply
+        except (BarcoError, OSError, TimeoutError) as err:
+            found["error"] = repr(err)
+        finally:
+            await probe._disconnect()
+        return found

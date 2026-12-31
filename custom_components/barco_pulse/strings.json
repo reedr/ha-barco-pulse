@@ -29,9 +29,13 @@
         },
         "data_description": {
           "host": "IP address or hostname of the projector.",
-          "mac": "Used to wake the projector from eco mode (wake-on-LAN).",
+          "mac": "Used to wake the projector from eco mode (wake-on-LAN). After replacing the projector, enter the new one's.",
           "pin_code": "The projector's control PIN, if one is set."
         }
+      },
+      "replace": {
+        "title": "Replace the projector?",
+        "description": "{name} has a different MAC address ({new_mac}) from the projector set up here ({old_mac}). Submit to have it take over: entity IDs, names and history are kept."
       }
     },
     "error": {
@@ -45,8 +49,7 @@
       "already_configured": "This projector is already set up.",
       "invalid_legacy_entry": "The old entry's MAC address isn't valid; set the projector up manually.",
       "no_legacy_entry": "There is nothing to import.",
-      "reconfigure_successful": "The settings were updated.",
-      "wrong_device": "That is a different projector."
+      "reconfigure_successful": "The settings were updated."
     }
   },
   "entity": {

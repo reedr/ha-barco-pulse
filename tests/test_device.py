@@ -193,3 +193,90 @@ async def test_power_on_while_transitioning_is_queued(barco) -> None:
         assert dev.is_on and barco.methods().count("system.poweron") == 1
     finally:
         await dev.async_close()
+
+
+NOT_IN_STANDBY = {
+    "system.health",
+    "illumination.state",
+    "image.window.main.source",
+    "image.connector.hdmi.detectedsignal",
+    "image.resolution.processing.size",
+    "environment.temperature.outlet.value",
+    "environment.temperature.mainboard.value",
+    "image.source.list",
+}
+NEVER = {"environment.temperature.inlet.value", "illumination.sources.laser.status"}
+
+
+async def test_missing_properties(barco) -> None:
+    """12/30: a Heimdall+ lacks some properties, and most of the others in standby."""
+    barco.gone = NOT_IN_STANDBY | NEVER
+    barco.props |= {"system.state": "standby", "system.targetstate": "standby"}
+    dev = BarcoDevice("127.0.0.1", MAC, "1234")
+    try:
+        await dev.check_connection()
+        await _settle()
+        assert dev.online and dev.authenticated
+        assert dev.data[d.SYSTEM_STATE] == "standby"
+        assert d.SYSTEM_HEALTH in dev.missing and d.INLET_T not in dev.data
+
+        # They turn up shortly after the state change: found by a later poll.
+        await barco.set_props({"system.state": "ready", "system.targetstate": "ready"})
+        await _settle()
+        assert d.SYSTEM_HEALTH not in dev.data
+        barco.gone = set(NEVER)
+        await dev.async_poll()
+        await _settle()
+        assert dev.missing == sorted(NEVER)
+        assert dev.data[d.OUTLET_T] == 28.1 and dev.data[d.SOURCE_LIST][0] == "HDMI"
+        # And they are subscribed to, not just read.
+        await barco.set_props({"environment.temperature.outlet.value": 31.0})
+        await _settle()
+        assert dev.data[d.OUTLET_T] == 31.0
+
+        await dev.async_turn_on()
+        await _settle()
+        assert dev.is_on
+
+        # Back in standby the readings go, rather than stay at their last value.
+        barco.gone = NOT_IN_STANDBY | NEVER
+        await barco.set_props({"system.state": "standby", "system.targetstate": "standby"})
+        await _settle()
+        assert d.OUTLET_T not in dev.data and d.INPUT_SIGNAL not in dev.data
+        assert dev.online
+    finally:
+        await dev.async_close()
+
+
+async def test_rechecks_end(barco) -> None:
+    barco.gone = set(NEVER)
+    dev = BarcoDevice("127.0.0.1", MAC, "1234")
+    try:
+        await dev.check_connection()
+        for _ in range(6):
+            await dev.async_poll()
+            await _settle()
+        count = len(barco.requests)
+        await dev.async_poll()
+        await _settle()
+        assert len(barco.requests) == count + 1
+    finally:
+        await dev.async_close()
+
+
+async def test_describe(barco) -> None:
+    barco.gone = set(NEVER)
+    dev = BarcoDevice("127.0.0.1", MAC, "1234")
+    found = await dev.async_describe()
+    assert "error" not in found
+    assert found["properties"]["environment.temperature.outlet.value"] == 28.1
+    assert not NEVER & set(found["properties"])
+
+
+async def test_pin_not_logged(barco, caplog) -> None:
+    caplog.set_level("DEBUG")
+    dev = BarcoDevice("127.0.0.1", MAC, "1234")
+    await dev.check_connection()
+    await _settle()
+    await dev.async_close()
+    assert "authenticate" in caplog.text and "1234" not in caplog.text

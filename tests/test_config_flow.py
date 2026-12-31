@@ -6,6 +6,8 @@ import pytest
 from homeassistant.config_entries import SOURCE_USER
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.barco_pulse.const import DOMAIN
@@ -69,11 +71,46 @@ async def test_reconfigure(hass: HomeAssistant, barco) -> None:
     assert result["reason"] == "reconfigure_successful"
     assert entry.data == DATA
 
+    await hass.async_block_till_done()
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+
+
+async def test_replace_projector(hass: HomeAssistant, barco) -> None:
+    """A new MAC hands the device and entities over, after a confirmation."""
+    entry = MockConfigEntry(domain=DOMAIN, unique_id=MAC, data=DATA)
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    ent_reg, dev_reg = er.async_get(hass), dr.async_get(hass)
+    before = {
+        e.id: (e.entity_id, e.unique_id)
+        for e in er.async_entries_for_config_entry(ent_reg, entry.entry_id)
+    }
+    device = dr.async_entries_for_config_entry(dev_reg, entry.entry_id)[0]
+
+    new = "0004a5945438"
     result = await entry.start_reconfigure_flow(hass)
     result = await hass.config_entries.flow.async_configure(
-        result["flow_id"], {**DATA, "mac": "00:0d:0a:00:00:01"}
+        result["flow_id"], {**DATA, "mac": "00:04:a5:94:54:38"}
     )
-    assert result["reason"] == "wrong_device"
+    assert result["step_id"] == "replace"
+    assert result["description_placeholders"]["new_mac"] == "00:04:a5:94:54:38"
+    assert entry.unique_id == MAC  # nothing changes before the confirmation
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
+    assert result["reason"] == "reconfigure_successful"
     await hass.async_block_till_done()
+
+    assert (entry.unique_id, entry.data["mac"]) == (new, new)
+    after = {
+        e.id: (e.entity_id, e.unique_id)
+        for e in er.async_entries_for_config_entry(ent_reg, entry.entry_id)
+    }
+    assert len(before) == 17
+    assert after == {k: (eid, uid.replace(MAC, new)) for k, (eid, uid) in before.items()}
+    devices = dr.async_entries_for_config_entry(dev_reg, entry.entry_id)
+    assert [d.id for d in devices] == [device.id]
+    assert devices[0].identifiers == {(DOMAIN, new)}
+    assert devices[0].connections == {("mac", "00:04:a5:94:54:38")}
     assert await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()
